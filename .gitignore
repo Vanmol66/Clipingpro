@@ -4,12 +4,16 @@ __pycache__/
 *$py.class
 venv/
 .env
+cookies.txt
 downloads/
 clips/
+jobs_store/
 *.mp4
 *.webm
 *.mkv
 *.srt
+*.ass
 *.vtt
+*.mp3
 .DS_Store
 Thumbs.db

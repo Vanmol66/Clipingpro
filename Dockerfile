@@ -1,8 +1,11 @@
-FROM python:3.10-slim
+FROM python:3.11-slim
 
-# Install system dependencies including ffmpeg
+# Install system dependencies: ffmpeg, nodejs (for yt-dlp JS challenge solver), and clean fonts for Reels subtitles
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    nodejs \
+    fonts-liberation \
+    fonts-dejavu-core \
     git \
     curl \
     && rm -rf /var/lib/apt/lists/*
@@ -19,7 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt gunicorn
 COPY . .
 
 # Create persistent storage directories
-RUN mkdir -p downloads clips
+RUN mkdir -p downloads clips jobs_store
 
 # Expose HTTP port
 EXPOSE 5000
@@ -27,5 +30,5 @@ EXPOSE 5000
 ENV PORT=5000
 ENV PYTHONUNBUFFERED=1
 
-# Run with Gunicorn WSGI server
-CMD ["gunicorn", "app:app", "--workers", "2", "--timeout", "300", "--bind", "0.0.0.0:5000"]
+# Single worker with 8 threads keeps in-memory/disk jobs consistent and renders smoothly within Render RAM limits
+CMD gunicorn app:app --workers 1 --threads 8 --timeout 300 --bind 0.0.0.0:${PORT:-5000}

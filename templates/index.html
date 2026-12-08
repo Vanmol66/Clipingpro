@@ -61,7 +61,7 @@
                     <button class="btn btn-secondary" id="preview-btn" onclick="fetchVideoInfo()">
                         🔍 Preview
                     </button>
-                    <button class="btn btn-primary" id="process-btn" onclick="processVideo()" disabled>
+                    <button class="btn btn-primary" id="process-btn" onclick="processVideo()">
                         🚀 Process & Clip (9:16)
                     </button>
                 </div>
@@ -372,6 +372,16 @@
                     </div>
                     <input type="password" id="settings-api-key" placeholder="AIzaSy..." autocomplete="off">
                     <div id="settings-status-indicator" style="font-size: 0.8rem; margin-top: 4px;"></div>
+                </div>
+
+                <!-- Optional YouTube Cookies for Cloud IP bypass -->
+                <div class="form-group" style="margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                        <label style="font-weight: 600;">🍪 YouTube Cookies (Optional - Cloud IP Bot Bypass)</label>
+                        <span style="font-size: 0.75rem; color: var(--text-muted);">Netscape cookies.txt format</span>
+                    </div>
+                    <textarea id="settings-youtube-cookies" rows="3" placeholder="# Netscape HTTP Cookie File (paste only if YouTube asks to sign in on cloud hosting)" style="width: 100%; padding: 8px 12px; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-primary); font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; resize: vertical;"></textarea>
+                    <div id="cookies-status-indicator" style="font-size: 0.8rem; margin-top: 4px;"></div>
                 </div>
 
                 <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 20px;">

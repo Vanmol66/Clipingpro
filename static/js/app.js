@@ -420,11 +420,27 @@ async function pollStatus() {
         const res = await fetch(`/api/status/${currentJobId}`);
         const data = await res.json();
 
+        if (!res.ok || data.error) {
+            clearInterval(pollInterval);
+            pollInterval = null;
+            stopHamsterPunchlines();
+            const btn = $('#process-btn');
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '🚀 Process & Clip (9:16)';
+            }
+            const errText = data.error || `Server error (${res.status})`;
+            updateProgress({ status: 'error', message: errText });
+            showToast(errText, 'error');
+            return;
+        }
+
         updateProgress(data);
 
         if (data.status === 'ready' || data.status === 'error') {
             clearInterval(pollInterval);
             pollInterval = null;
+            stopHamsterPunchlines();
 
             const btn = $('#process-btn');
             if (btn) {
@@ -513,13 +529,16 @@ function showResults(data) {
     // Render transcript
     renderTranscript(data.transcript || []);
 
-    // Set initial end time
-    if (data.duration) {
-        $('#clip-end').value = formatTimestamp(Math.min(30, data.duration));
+    // Render any existing clips cleanly
+    const existingClips = data.clips || [];
+    const clipsList = $('#clips-list');
+    if (existingClips.length > 0 && clipsList) {
+        clipsList.innerHTML = '';
+        existingClips.forEach(c => addClipToList(c, c.title));
     }
 
     // Batch download setup
-    updateBatchActions(data.clips || []);
+    updateBatchActions(existingClips);
 
     resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -533,7 +552,7 @@ function renderSuggestions(suggestions) {
             <div class="empty-state" style="grid-column: 1/-1; padding: 30px;">
                 <div class="icon">🤖</div>
                 <h3>No suggestions generated</h3>
-                <p>Use the custom clip creator below to set timestamps and render a 9:16 clip.</p>
+                <p>Try pasting another video URL or uploading a longer video.</p>
             </div>
         `;
         return;
@@ -569,14 +588,14 @@ function renderTranscript(segments) {
     if (!segments || segments.length === 0) {
         body.innerHTML = `
             <div class="empty-state" style="padding: 24px;">
-                <p>No transcript segments available for this video</p>
+                <p>No pre-loaded transcript available (subtitles will still be auto-generated with Whisper Large v3 when rendering clips!)</p>
             </div>
         `;
         return;
     }
 
     body.innerHTML = segments.map(seg => `
-        <div class="transcript-segment" onclick="fillClipForm('${seg.start_str}', '${seg.end_str}', 'Clip ${seg.start_str}')">
+        <div class="transcript-segment">
             <span class="ts">${seg.start_str}</span>
             <span class="text">${escapeHtml(seg.text)}</span>
         </div>
@@ -590,15 +609,13 @@ function toggleTranscript() {
 }
 
 // ===================== CLIP CREATION (9:16 & FAST DOWNLOAD) =====================
-function fillClipForm(start, end, name) {
-    $('#clip-start').value = start;
-    $('#clip-end').value = end;
-    $('#clip-name').value = name;
-
-    const creator = document.querySelector('.clip-creator');
-    if (creator) {
-        creator.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
+function triggerFileDownload(url, filename = '') {
+    const a = document.createElement('a');
+    a.href = url;
+    if (filename) a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
 }
 
 async function quickRenderAndDownload(index, btn = null) {
@@ -614,13 +631,12 @@ async function quickRenderAndDownload(index, btn = null) {
     try {
         const statusRes = await fetch(`/api/status/${currentJobId}`);
         const statusData = await statusRes.json();
-        const clip = statusData.suggestions[index];
+        const clip = (statusData.suggestions || [])[index];
 
         if (clip) {
             const clipResult = await createClip(clip.start, clip.end, clip.title, currentAspectRatio, currentSpeedMode, currentSubtitlesMode);
             if (clipResult && clipResult.download_url) {
-                // Instantly trigger browser download
-                window.location.href = clipResult.download_url;
+                triggerFileDownload(clipResult.download_url);
                 showToast(`⚡ Downloading ${clip.title} MP4!`, 'success');
             }
         }
@@ -645,7 +661,7 @@ async function createClipFromSuggestion(index, btn = null) {
     try {
         const statusRes = await fetch(`/api/status/${currentJobId}`);
         const statusData = await statusRes.json();
-        const clip = statusData.suggestions[index];
+        const clip = (statusData.suggestions || [])[index];
 
         if (clip) {
             await createClip(clip.start, clip.end, clip.title, currentAspectRatio, currentSpeedMode, currentSubtitlesMode);
@@ -658,24 +674,7 @@ async function createClipFromSuggestion(index, btn = null) {
     }
 }
 
-async function createClipManual() {
-    const start = $('#clip-start').value.trim();
-    const end = $('#clip-end').value.trim();
-    const name = $('#clip-name').value.trim() || 'clip';
-    const formSelect = $('#clip-aspect-ratio');
-    const ratio = formSelect ? formSelect.value : currentAspectRatio;
-    const subSelect = $('#clip-subtitles-manual');
-    const subtitles = subSelect ? (subSelect.value === 'on') : currentSubtitlesMode;
-
-    if (!start || !end) {
-        showToast('Please enter start and end times', 'error');
-        return;
-    }
-
-    await createClip(start, end, name, ratio, currentSpeedMode, subtitles);
-}
-
-async function createClip(start, end, name, aspectRatio = '9:16_blur', quality = 'fast', subtitles = false) {
+async function createClip(start, end, name, aspectRatio = '9:16_blur', quality = 'fast', subtitles = true, manageTruck = true) {
     if (!currentJobId) {
         showToast('No video loaded. Process a video first.', 'error');
         return null;
@@ -695,14 +694,9 @@ async function createClip(start, end, name, aspectRatio = '9:16_blur', quality =
         return null;
     }
 
-    const btn = $('#create-clip-btn');
-    if (btn) {
-        btn.disabled = true;
-        const subNote = subtitles ? ' + Subtitles' : '';
-        btn.innerHTML = `<span class="spinner"></span> Rendering 9:16 Clip (${quality === 'fast' ? 'Fast Mode' : 'HD 1080p'}${subNote})...`;
+    if (manageTruck) {
+        showTruckLoader("🚚 Delivering your 9:16 vertical clip with Reel subtitles! Hang tight...");
     }
-
-    showTruckLoader("🚚 Delivering your 9:16 vertical clip! Hang tight...");
 
     try {
         const res = await fetch('/api/clip', {
@@ -721,15 +715,14 @@ async function createClip(start, end, name, aspectRatio = '9:16_blur', quality =
 
         const data = await res.json();
 
-        if (data.error) {
-            showToast(data.error, 'error');
+        if (!res.ok || data.error) {
+            showToast(data.error || `Render failed (${res.status})`, 'error');
             return null;
         }
 
         showToast(`✅ 9:16 Clip Rendered! (${data.duration_str}, ${data.size_mb} MB)`, 'success');
         addClipToList(data, name);
 
-        // Update batch actions
         const statusRes = await fetch(`/api/status/${currentJobId}`);
         const statusData = await statusRes.json();
         updateBatchActions(statusData.clips || []);
@@ -740,10 +733,8 @@ async function createClip(start, end, name, aspectRatio = '9:16_blur', quality =
         showToast('Failed to render clip: ' + err.message, 'error');
         return null;
     } finally {
-        stopTruckLoader();
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = '⚡ Render 9:16 Clip';
+        if (manageTruck) {
+            stopTruckLoader();
         }
     }
 }
@@ -757,45 +748,55 @@ async function batchRenderAllAndZip() {
 
     const btn = $('#batch-render-btn');
     btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> Batch Rendering All Clips...';
+    btn.innerHTML = '<span class="spinner"></span> Rendering Clips...';
 
-    showToast('Starting batch 9:16 render for all suggestions...', 'info');
-    showTruckLoader("🚚 Delivery fleet dispatched! Batch rendering all clips & packaging into ZIP...");
+    showToast('Starting 9:16 render for all clips...', 'info');
+    showTruckLoader("🚚 Delivery fleet dispatched! Rendering clips one by one so nothing times out...");
 
     try {
-        const res = await fetch('/api/batch-clip', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                job_id: currentJobId,
-                aspect_ratio: currentAspectRatio,
-                quality: currentSpeedMode,
-                subtitles: currentSubtitlesMode
-            })
-        });
+        const statusRes = await fetch(`/api/status/${currentJobId}`);
+        const statusData = await statusRes.json();
+        const suggestions = statusData.suggestions || [];
+        const existingTitles = new Set((statusData.clips || []).map(c => c.title));
 
-        const data = await res.json();
-
-        if (data.error) {
-            showToast(data.error, 'error');
+        if (suggestions.length === 0) {
+            showToast('No clip suggestions available.', 'error');
             return;
         }
 
-        // Fetch refreshed clips
-        const statusRes = await fetch(`/api/status/${currentJobId}`);
-        const statusData = await statusRes.json();
+        let renderedNow = 0;
+        for (let i = 0; i < suggestions.length; i++) {
+            const s = suggestions[i];
+            if (existingTitles.has(s.title)) continue;
 
-        const clips = statusData.clips || [];
-        const list = $('#clips-list');
-        list.innerHTML = '';
-        clips.forEach(c => addClipToList(c, c.title));
+            const punchline = $('#truck-punchline');
+            if (punchline) {
+                punchline.textContent = `🚚 Rendering Clip ${i + 1} of ${suggestions.length}: "${s.title}"...`;
+            }
+            btn.innerHTML = `<span class="spinner"></span> Rendering ${i + 1}/${suggestions.length}...`;
+
+            const resClip = await createClip(
+                s.start, s.end, s.title,
+                currentAspectRatio, currentSpeedMode, currentSubtitlesMode,
+                false
+            );
+            if (resClip && resClip.success) {
+                renderedNow++;
+            }
+        }
+
+        const refreshedRes = await fetch(`/api/status/${currentJobId}`);
+        const refreshedData = await refreshedRes.json();
+        const clips = refreshedData.clips || [];
 
         updateBatchActions(clips);
 
-        showToast(`🎉 All ${clips.length} clips rendered! Downloading ZIP now...`, 'success');
-
-        // Automatically trigger ZIP download
-        window.location.href = `/api/download-all/${currentJobId}`;
+        if (clips.length > 0) {
+            showToast(`🎉 ${clips.length} clips ready! Downloading ZIP now...`, 'success');
+            triggerFileDownload(`/api/download-all/${currentJobId}`);
+        } else {
+            showToast('No clips could be rendered. Check the error messages above.', 'error');
+        }
 
     } catch (err) {
         showToast('Batch render failed: ' + err.message, 'error');
@@ -893,12 +894,13 @@ async function loadAppConfig() {
         const navStatus = $('#api-status-text');
         const geminiInd = $('#settings-status-indicator');
         const groqInd = $('#groq-status-indicator');
+        const cookiesInd = $('#cookies-status-indicator');
 
         // Status Indicators
         if (groqInd) {
             groqInd.innerHTML = data.groq_configured
                 ? '<span style="color: var(--success);">✅ Groq Llama 3.3 70B & Whisper Large v3 Active</span>'
-                : '<span style="color: var(--text-secondary);">⚪ Optional (Enter key for ultra-fast Llama 3.3 70B analysis)</span>';
+                : '<span style="color: var(--text-secondary);">⚪ Optional (Enter key for ultra-fast Whisper Large v3 subtitles + Llama 3.3)</span>';
         }
 
         if (geminiInd) {
@@ -907,11 +909,17 @@ async function loadAppConfig() {
                 : '<span style="color: var(--text-secondary);">⚪ Optional (Enter key for Gemini viral moment discovery)</span>';
         }
 
+        if (cookiesInd) {
+            cookiesInd.innerHTML = data.cookies_configured
+                ? '<span style="color: var(--success);">✅ YouTube Cookies configured (Cloud bot-bypass active)</span>'
+                : '<span style="color: var(--text-secondary);">⚪ Not set (Only needed if YouTube blocks your cloud server IP)</span>';
+        }
+
         if (navStatus) {
             if (data.groq_configured && data.gemini_configured) {
                 navStatus.innerHTML = '⚡ Groq & Gemini Active';
             } else if (data.groq_configured) {
-                navStatus.innerHTML = '⚡ Groq (Llama 3.3) Active';
+                navStatus.innerHTML = '⚡ Groq (Whisper v3 + Llama 3.3) Active';
             } else if (data.gemini_configured) {
                 navStatus.innerHTML = '🤖 Gemini Active';
             } else {
@@ -928,11 +936,12 @@ async function loadAppConfig() {
 }
 
 async function saveApiKeys() {
-    const groqKey = $('#settings-groq-key').value.trim();
-    const geminiKey = $('#settings-api-key').value.trim();
+    const groqKey = ($('#settings-groq-key')?.value || '').trim();
+    const geminiKey = ($('#settings-api-key')?.value || '').trim();
+    const ytCookies = ($('#settings-youtube-cookies')?.value || '').trim();
 
-    if (!groqKey && !geminiKey) {
-        showToast('Please enter a Groq or Gemini API key', 'error');
+    if (!groqKey && !geminiKey && !ytCookies) {
+        showToast('Please enter an API key or YouTube cookies to save', 'error');
         return;
     }
 
@@ -940,6 +949,7 @@ async function saveApiKeys() {
         const payload = {};
         if (groqKey) payload.groq_api_key = groqKey;
         if (geminiKey) payload.gemini_api_key = geminiKey;
+        if (ytCookies) payload.youtube_cookies = ytCookies;
 
         const res = await fetch('/api/config', {
             method: 'POST',
@@ -948,16 +958,17 @@ async function saveApiKeys() {
         });
         const data = await res.json();
         if (data.success) {
-            showToast('AI Keys saved & activated!', 'success');
-            $('#settings-groq-key').value = '';
-            $('#settings-api-key').value = '';
+            showToast('Settings saved & activated!', 'success');
+            if ($('#settings-groq-key')) $('#settings-groq-key').value = '';
+            if ($('#settings-api-key')) $('#settings-api-key').value = '';
+            if ($('#settings-youtube-cookies')) $('#settings-youtube-cookies').value = '';
             toggleSettingsModal();
             loadAppConfig();
         } else {
-            showToast(data.error || 'Failed to save keys', 'error');
+            showToast(data.error || 'Failed to save settings', 'error');
         }
     } catch (e) {
-        showToast('Error saving keys: ' + e.message, 'error');
+        showToast('Error saving settings: ' + e.message, 'error');
     }
 }
 
